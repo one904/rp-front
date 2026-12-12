@@ -3,6 +3,8 @@
 自己写的 RP 前端，v0.1。目标不是重新做一个酒馆，是把 RP 真正需要的三件事做对：
 **角色卡、世界书、多版本回复**。
 
+线上地址：<https://one904.github.io/rp-front/>（源码仓库 [one904/rp-front](https://github.com/one904/rp-front)）
+
 技术栈：Vite + React + Zustand，纯前端，只调 OpenAI 兼容接口。
 
 ## 跑起来
@@ -68,6 +70,20 @@ RP 好不好用，八成看这段拼得好不好——角色设定给多了模�
 5. Markdown 渲染（`react-markdown`），现在只处理了换行
 6. 用户人设卡（persona），现在只有 `{{user}}` 一个名字
 7. 摘要记忆：长对话超过预算时，别硬丢，先总结前文
+
+## 部署
+
+跟 `between-us` 一个路子：`main` 放源码，`gh-pages` 放构建产物，GitHub Pages 指向 `gh-pages`。
+所以页面是纯静态的，跟任何一台机器跑不跑没关系。
+
+```bash
+bash /root/workspace/deploy/deploy-rp-front.sh "改了什么"
+```
+
+脚本做的事：`VITE_BASE=/rp-front/ vite build` → 丢进 `gh-pages` 强推 → 源码提交到 `main`。
+推完等半分钟 Pages 重新构建，刷新就生效。手机上记得先把它加到主屏，更新后打开会自动拿新的。
+
+注意 `base`：本地开发不用管，构建到子路径必须带 `VITE_BASE`，不然 assets 会 404。
 
 ## 几个坑
 
