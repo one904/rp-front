@@ -26,6 +26,13 @@ npm run dev
 node scripts/selftest.mjs
 ```
 
+再开一个不开浏览器的冒烟测试，确认界面不会白屏：
+
+```bash
+npx esbuild scripts/render-check.jsx --bundle --platform=node --format=cjs --jsx=automatic --outfile=/tmp/ssr.cjs
+node /tmp/ssr.cjs
+```
+
 ## 怎么用
 
 1. 设置页填 Base URL、API Key、模型名（DeepSeek / OpenRouter / 中转站都行）
