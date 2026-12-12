@@ -7,9 +7,12 @@ import { streamChat } from './lib/api.js'
 import { shrinkImage } from './lib/image.js'
 import { PRESETS, EDITABLE, FONTS, toHex, fontIdOf, getPreset } from './theme.js'
 
+const VIEW_TITLES = { card: '角色卡', world: '世界书', theme: '外观', settings: '设置' }
+
 export default function App() {
   const state = useStore()
-  const [tab, setTab] = useState('chat')
+  const [view, setView] = useState('chat')
+  const [drawer, setDrawer] = useState(false)
   const abortRef = useRef(null)
 
   async function send(text) {
@@ -68,64 +71,130 @@ export default function App() {
       <div className="bg" />
       <div className="veil" />
       <div className="app">
-      <header className="topbar">
-        <div className="who">
-          <span className="dot" />
-          <strong>{state.card?.name || '还没角色'}</strong>
-          {state.world?.entries?.length ? (
-            <span className="tag">{state.world.entries.filter((e) => e.enabled).length} 条世界书</span>
-          ) : null}
-        </div>
-        <div className="top-actions">
-          {state.messages.length > 0 && (
-            <button className="ghost" onClick={() => useStore.getState().clearChat()}>
-              清空
-            </button>
+        <header className="topbar">
+          {view === 'chat' ? (
+            <>
+              <div className="who">
+                <span className="dot" />
+                <strong>{state.card?.name || '还没角色'}</strong>
+              </div>
+              <button className="icon-btn dots" onClick={() => setDrawer(true)} aria-label="其他功能">
+                <i />
+                <i />
+                <i />
+              </button>
+            </>
+          ) : (
+            <>
+              <button className="icon-btn back" onClick={() => setView('chat')} aria-label="返回">
+                ‹
+              </button>
+              <strong>{VIEW_TITLES[view]}</strong>
+              <span className="icon-btn ghost" />
+            </>
           )}
-        </div>
-      </header>
+        </header>
 
-      {state.error && (
-        <div className="error" onClick={() => useStore.getState().setError('')}>
-          {state.error}
-        </div>
-      )}
-
-      <main className="content">
-        {tab === 'chat' && (
-          <ChatPanel onSend={send} onRegenerate={regenerate} onStop={stop} />
+        {state.error && (
+          <div className="error" onClick={() => useStore.getState().setError('')}>
+            {state.error}
+          </div>
         )}
-        {tab === 'card' && <CardPanel />}
-        {tab === 'world' && <WorldPanel />}
-        {tab === 'theme' && <ThemePanel />}
-        {tab === 'settings' && <SettingsPanel />}
-      </main>
 
-      <nav className="tabs">
-        {[
-          ['chat', '聊天'],
-          ['card', '角色卡'],
-          ['world', '世界书'],
-          ['theme', '外观'],
-          ['settings', '设置'],
-        ].map(([key, label]) => (
-          <button
-            key={key}
-            className={tab === key ? 'tab active' : 'tab'}
-            onClick={() => setTab(key)}
-          >
-            {label}
-          </button>
-        ))}
-      </nav>
+        <main className="content">
+          {view === 'chat' && <ChatPanel onSend={send} onStop={stop} />}
+          {view === 'card' && <CardPanel />}
+          {view === 'world' && <WorldPanel />}
+          {view === 'theme' && <ThemePanel />}
+          {view === 'settings' && <SettingsPanel />}
+        </main>
       </div>
+
+      {drawer && (
+        <Drawer
+          onClose={() => setDrawer(false)}
+          onGo={(key) => {
+            setView(key)
+            setDrawer(false)
+          }}
+          onRegenerate={() => {
+            setDrawer(false)
+            regenerate()
+          }}
+        />
+      )}
+    </>
+  )
+}
+
+/* ---------------- 侧边抽屉 ---------------- */
+
+const DRAWER_ITEMS = [
+  ['card', '角色卡'],
+  ['world', '世界书'],
+  ['theme', '外观'],
+  ['settings', '设置'],
+]
+
+export function Drawer({ onClose, onGo, onRegenerate }) {
+  const { card, world, messages, streaming } = useStore()
+
+  const hint = {
+    card: card ? card.name : '还没导入',
+    world: world?.entries?.length ? `${world.entries.length} 条` : '没有',
+    theme: '皮肤 · 颜色 · 背景',
+    settings: '接口 · 模型 · 扮演',
+  }
+
+  return (
+    <>
+      <div className="scrim" onClick={onClose} />
+      <aside className="drawer" role="dialog" aria-label="其他功能">
+        <div className="drawer-top">
+          <p className="drawer-kicker">其他功能</p>
+          <p className="drawer-name">{card?.name || '还没角色'}</p>
+        </div>
+
+        <div className="drawer-list">
+          {DRAWER_ITEMS.map(([key, label]) => (
+            <button className="drawer-item" key={key} onClick={() => onGo(key)}>
+              <span className="di-label">{label}</span>
+              <span className="di-hint">{hint[key]}</span>
+              <span className="di-arrow">›</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="drawer-list">
+          <button
+            className="drawer-item"
+            onClick={onRegenerate}
+            disabled={streaming || !messages.length}
+          >
+            <span className="di-label">重新生成</span>
+            <span className="di-arrow">↻</span>
+          </button>
+          <button
+            className="drawer-item"
+            onClick={() => {
+              useStore.getState().clearChat()
+              onClose()
+            }}
+          >
+            <span className="di-label">清空对话</span>
+            <span className="di-hint">{messages.length} 条</span>
+          </button>
+        </div>
+
+        <p className="drawer-foot">聊天是正事，其他都收在这里。</p>
+      </aside>
     </>
   )
 }
 
 /* ---------------- 聊天 ---------------- */
 
-function ChatPanel({ onSend, onRegenerate, onStop }) {
+function ChatPanel({ onSend, onStop }) {
   const { messages, card, streaming } = useStore()
   const [text, setText] = useState('')
   const scroller = useRef(null)
@@ -180,24 +249,13 @@ function ChatPanel({ onSend, onRegenerate, onStop }) {
             }
           }}
         />
-        {streaming ? (
-          <button className="danger" onClick={onStop}>
-            停
-          </button>
-        ) : (
-          <button className="primary" onClick={submit}>
-            发
-          </button>
-        )}
-      </div>
-
-      <div className="chat-tools">
-        <button className="ghost" onClick={onRegenerate} disabled={streaming || !messages.length}>
-          重新生成
+        <button
+          className={streaming ? 'send-btn stop' : 'send-btn'}
+          onClick={streaming ? onStop : submit}
+          aria-label={streaming ? '停止' : '发送'}
+        >
+          {streaming ? '■' : '↑'}
         </button>
-        <span className="dim">
-          {messages.length} 条 · 第 {messages.filter((m) => m.role === 'user').length} 轮
-        </span>
       </div>
     </div>
   )
