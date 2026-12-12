@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { normalizeCard } from './lib/card.js'
+import { applyTheme, getPreset } from './theme.js'
 
 const KEY = 'rpfront.v1'
 const uid = () => Math.random().toString(36).slice(2, 10)
@@ -12,6 +13,10 @@ const defaultSettings = {
   maxTokens: 900,
   contextBudget: 6000,
   userName: '我',
+  theme: getPreset('paper'),
+  bgImage: '',
+  bgOpacity: 0.55,
+  veil: 0.35,
 }
 
 function loadSaved() {
@@ -33,6 +38,26 @@ export const useStore = create((set, get) => ({
   error: '',
 
   setSettings: (patch) => set((s) => ({ settings: { ...s.settings, ...patch } })),
+
+  applyPreset: (id) => set((s) => ({ settings: { ...s.settings, theme: getPreset(id) } })),
+
+  setTheme: (theme) => set((s) => ({ settings: { ...s.settings, theme } })),
+
+  // 改任何一个颜色都会变成"自定义"，预设还能一键回去
+  updateVar: (key, value) =>
+    set((s) => {
+      const theme = s.settings.theme || getPreset('paper')
+      return {
+        settings: {
+          ...s.settings,
+          theme: { id: 'custom', name: '自定义', vars: { ...theme.vars, [key]: value } },
+        },
+      }
+    }),
+
+  setBgImage: (bgImage) => set((s) => ({ settings: { ...s.settings, bgImage } })),
+  setBgOpacity: (bgOpacity) => set((s) => ({ settings: { ...s.settings, bgOpacity } })),
+  setVeil: (veil) => set((s) => ({ settings: { ...s.settings, veil } })),
 
   importCard: (raw) => {
     const card = normalizeCard(raw)
@@ -116,8 +141,21 @@ export const useStore = create((set, get) => ({
 }))
 
 // 任何改动都存本地，防手滑丢对话
+const applySettings = (settings) =>
+  applyTheme(settings.theme, {
+    bgImage: settings.bgImage,
+    bgOpacity: settings.bgOpacity,
+    veil: settings.veil,
+  })
+
 let timer = null
+let lastSettings = null
+
 useStore.subscribe((state) => {
+  if (state.settings !== lastSettings) {
+    lastSettings = state.settings
+    applySettings(state.settings)
+  }
   clearTimeout(timer)
   timer = setTimeout(() => {
     try {
@@ -135,3 +173,5 @@ useStore.subscribe((state) => {
     }
   }, 250)
 })
+
+applySettings(useStore.getState().settings)

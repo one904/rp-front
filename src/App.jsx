@@ -4,6 +4,8 @@ import { readCardFromPng } from './lib/card.js'
 import { normalizeWorld } from './lib/worldinfo.js'
 import { buildMessages, currentText } from './lib/prompt.js'
 import { streamChat } from './lib/api.js'
+import { shrinkImage } from './lib/image.js'
+import { PRESETS, EDITABLE, FONTS, toHex, fontIdOf, getPreset } from './theme.js'
 
 export default function App() {
   const state = useStore()
@@ -62,7 +64,10 @@ export default function App() {
   }
 
   return (
-    <div className="app">
+    <>
+      <div className="bg" />
+      <div className="veil" />
+      <div className="app">
       <header className="topbar">
         <div className="who">
           <span className="dot" />
@@ -92,6 +97,7 @@ export default function App() {
         )}
         {tab === 'card' && <CardPanel />}
         {tab === 'world' && <WorldPanel />}
+        {tab === 'theme' && <ThemePanel />}
         {tab === 'settings' && <SettingsPanel />}
       </main>
 
@@ -100,6 +106,7 @@ export default function App() {
           ['chat', '聊天'],
           ['card', '角色卡'],
           ['world', '世界书'],
+          ['theme', '外观'],
           ['settings', '设置'],
         ].map(([key, label]) => (
           <button
@@ -111,7 +118,8 @@ export default function App() {
           </button>
         ))}
       </nav>
-    </div>
+      </div>
+    </>
   )
 }
 
@@ -505,5 +513,191 @@ function Field({ label, hint, children }) {
       {children}
       {hint && <em className="dim">{hint}</em>}
     </label>
+  )
+}
+
+/* ---------------- 外观 ---------------- */
+
+function ThemePanel() {
+  const { settings } = useStore()
+  const theme = settings.theme || getPreset('paper')
+  const vars = theme.vars
+  const num = (key, fallback) => parseFloat(vars[key]) || fallback
+  const pretty = (key, fallback, digits = 2) => Number(num(key, fallback).toFixed(digits))
+
+  const setVar = (key, value) => useStore.getState().updateVar(key, value)
+
+  async function onBg(event) {
+    const file = event.target.files?.[0]
+    if (!file) return
+    try {
+      useStore.getState().setBgImage(await shrinkImage(file))
+    } catch {
+      useStore.getState().setError('这张图读不了，换一张试试')
+    }
+    event.target.value = ''
+  }
+
+  function exportTheme() {
+    const blob = new Blob([JSON.stringify({ name: theme.name, vars }, null, 2)], {
+      type: 'application/json',
+    })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `rp-theme-${theme.id}.json`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  async function importTheme(event) {
+    const file = event.target.files?.[0]
+    if (!file) return
+    try {
+      const json = JSON.parse(await file.text())
+      if (!json.vars || typeof json.vars !== 'object') throw new Error('这不是主题文件')
+      useStore.getState().setTheme({ id: 'custom', name: json.name || '导入的皮肤', vars: json.vars })
+    } catch (err) {
+      useStore.getState().setError(err.message || '导入失败了')
+    }
+    event.target.value = ''
+  }
+
+  return (
+    <div className="panel">
+      <h2>预设皮肤</h2>
+      <div className="themes">
+        {PRESETS.map((p) => (
+          <button
+            key={p.id}
+            className={theme.id === p.id ? 'theme-card on' : 'theme-card'}
+            style={{
+              background: p.vars['--bg'],
+              color: p.vars['--text'],
+              borderColor: p.vars['--border'],
+            }}
+            onClick={() => useStore.getState().applyPreset(p.id)}
+          >
+            <span className="theme-name">{p.name}</span>
+            <span className="theme-note" style={{ color: p.vars['--dim'] }}>
+              {p.note}
+            </span>
+            <span className="swatch">
+              <i style={{ background: p.vars['--them'] }} />
+              <i style={{ background: p.vars['--me'] }} />
+              <i style={{ background: p.vars['--accent'] }} />
+            </span>
+          </button>
+        ))}
+      </div>
+
+      <h2>自己调颜色</h2>
+      <div className="colors">
+        {EDITABLE.map((f) => (
+          <label className="color-row" key={f.key}>
+            <span>{f.label}</span>
+            <input
+              type="color"
+              value={toHex(vars[f.key])}
+              onChange={(e) => setVar(f.key, e.target.value)}
+            />
+          </label>
+        ))}
+      </div>
+      <p className="note-line">渐变和透明的气泡在这一栏会变成纯色，预设本身不受影响。</p>
+
+      <h2>排版</h2>
+      <Field label={`圆角 ${pretty('--radius', 14, 0)}px`}>
+        <input
+          type="range"
+          min="0"
+          max="28"
+          value={pretty('--radius', 14, 0)}
+          onChange={(e) => setVar('--radius', `${e.target.value}px`)}
+        />
+      </Field>
+      <Field label={`字号 ${pretty('--fs', 14.5, 1)}`}>
+        <input
+          type="range"
+          min="12"
+          max="20"
+          step="0.5"
+          value={pretty('--fs', 14.5, 1)}
+          onChange={(e) => setVar('--fs', `${e.target.value}px`)}
+        />
+      </Field>
+      <Field label={`行高 ${pretty('--lh', 1.8)}`}>
+        <input
+          type="range"
+          min="1.3"
+          max="2.4"
+          step="0.05"
+          value={pretty('--lh', 1.8)}
+          onChange={(e) => setVar('--lh', e.target.value)}
+        />
+      </Field>
+      <Field label="字体">
+        <select
+          value={fontIdOf(vars['--font'])}
+          onChange={(e) => {
+            const font = FONTS.find((f) => f.id === e.target.value)
+            if (font) setVar('--font', font.value)
+          }}
+        >
+          {FONTS.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.name}
+            </option>
+          ))}
+        </select>
+      </Field>
+
+      <h2>背景图</h2>
+      <label className="file-drop">
+        <input type="file" accept="image/*" onChange={onBg} />
+        <span>{settings.bgImage ? '换一张背景图' : '选一张图当背景'}</span>
+      </label>
+      {settings.bgImage && (
+        <>
+          <Field label={`图片浓度 ${Math.round((settings.bgOpacity ?? 0.55) * 100)}%`}>
+            <input
+              type="range"
+              min="0.1"
+              max="1"
+              step="0.05"
+              value={settings.bgOpacity ?? 0.55}
+              onChange={(e) => useStore.getState().setBgOpacity(Number(e.target.value))}
+            />
+          </Field>
+          <Field label={`压暗 ${Math.round((settings.veil ?? 0.35) * 100)}%`}>
+            <input
+              type="range"
+              min="0"
+              max="0.85"
+              step="0.05"
+              value={settings.veil ?? 0.35}
+              onChange={(e) => useStore.getState().setVeil(Number(e.target.value))}
+            />
+          </Field>
+          <button className="ghost" onClick={() => useStore.getState().setBgImage('')}>
+            把背景图去掉
+          </button>
+        </>
+      )}
+
+      <div className="theme-tools">
+        <button className="ghost" onClick={exportTheme}>
+          导出主题
+        </button>
+        <label className="ghost" style={{ textAlign: 'center', padding: '8px 14px' }}>
+          导入主题
+          <input type="file" accept=".json,application/json" onChange={importTheme} hidden />
+        </label>
+        <button className="ghost" onClick={() => useStore.getState().applyPreset('paper')}>
+          回到纸页
+        </button>
+      </div>
+      <p className="note-line">导出的 JSON 存一份，等于把你的皮肤带走，换台设备也能导入。</p>
+    </div>
   )
 }
