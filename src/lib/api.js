@@ -57,3 +57,30 @@ export async function* streamChat({
     }
   }
 }
+
+// 一次性调用（不流式）：给灵感回复、总结这种小活儿用
+export async function chatOnce({
+  baseURL,
+  apiKey,
+  model,
+  messages,
+  temperature = 0.8,
+  maxTokens = 500,
+  signal,
+}) {
+  const res = await fetch(`${baseURL.replace(/\/+$/, '')}/chat/completions`, {
+    method: 'POST',
+    signal,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+    },
+    body: JSON.stringify({ model, messages, stream: false, temperature, max_tokens: maxTokens }),
+  })
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '')
+    throw new Error(`HTTP ${res.status}：${detail.slice(0, 200) || '接口没返回内容'}`)
+  }
+  const json = await res.json()
+  return json.choices?.[0]?.message?.content || ''
+}

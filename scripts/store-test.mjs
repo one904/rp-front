@@ -61,4 +61,46 @@ assert.equal(store().messages[2].swipes.length, 2, '别的消息不该多出版�
 store().removeMessage(replyId)
 assert.equal(store().messages.length, 2)
 
+// 回溯
+store().truncateFrom(1)
+assert.equal(store().messages.length, 1)
+
+// 状态栏：逐字段合并
+store().replaceStatus({ time: '夜晚' })
+store().setStatus({ place: '吧台' })
+assert.deepEqual(store().status, { time: '夜晚', place: '吧台' })
+store().clearStatus()
+assert.deepEqual(store().status, {})
+
+// 导演：轮数用完自动清空
+store().setDirector('让她先开口', 2)
+assert.equal(store().director.turns, 2)
+store().tickDirector()
+assert.equal(store().director.turns, 1)
+store().tickDirector()
+assert.equal(store().director.turns, 0)
+assert.equal(store().director.text, '')
+
+// 分支：复制当前这条，互不影响
+store().startChat(0)
+store().addUser('今天下雨了')
+store().saveActive()
+const firstId = store().activeId
+assert.ok(firstId, '存过之后应该有个 id')
+
+store().branchSession()
+assert.equal(store().sessions.length, 2, '分支后应该有两条存档')
+assert.notEqual(store().activeId, firstId)
+assert.equal(store().messages.length, 2)
+store().addUser('分支里多说一句')
+assert.equal(store().messages.length, 3)
+
+// 切回原来的线，内容没被污染
+store().switchSession(firstId)
+assert.equal(store().messages.length, 2)
+assert.equal(store().activeId, firstId)
+
+store().deleteSession(firstId)
+assert.equal(store().sessions.length, 1)
+
 console.log('store 多版本逻辑 ✓')

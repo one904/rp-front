@@ -446,6 +446,7 @@ button:disabled {
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   margin-top: 5px;
@@ -820,4 +821,142 @@ button:disabled {
   color: var(--dim);
   line-height: 1.7;
   margin-top: 10px;
+}
+
+/* ---------- 状态栏 ---------- */
+
+.statusbar {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  padding: 7px 16px 8px;
+  text-align: left;
+  backdrop-filter: blur(14px);
+}
+
+.sb-main {
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
+}
+
+.sb-sub {
+  font-size: 11.5px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+/* ---------- 灵感回复 ---------- */
+
+.tool-btn {
+  width: 38px;
+  height: 44px;
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 17px;
+  border-radius: 14px;
+}
+
+.tool-btn:disabled {
+  opacity: 0.35;
+}
+
+.suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 14px 0;
+}
+
+.sugg {
+  text-align: left;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: calc(var(--radius) * 0.8);
+  padding: 9px 12px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.sugg.close {
+  align-self: flex-end;
+  padding: 3px 10px;
+  color: var(--dim);
+  border-color: transparent;
+  background: transparent;
+}
+
+/* ---------- 浮层 ---------- */
+
+.sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 21;
+  max-height: 86vh;
+  overflow-y: auto;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+  border-radius: 20px 20px 0 0;
+  padding: 16px 16px calc(22px + env(safe-area-inset-bottom));
+  animation: rise 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes rise {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.sheet-head strong {
+  font-size: 16px;
+}
+
+.field textarea,
+.css-box {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: calc(var(--radius) * 0.6);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  line-height: 1.6;
+  resize: vertical;
+  outline: none;
+}
+
+.field textarea:focus,
+.css-box:focus {
+  border-color: var(--accent);
+}
+
+.css-box {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+.drawer-item.on .di-label {
+  color: var(--accent);
+  font-weight: 600;
 }

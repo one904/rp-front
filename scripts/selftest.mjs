@@ -4,6 +4,7 @@ import { readCardFromPng, normalizeCard } from '../src/lib/card.js'
 import { normalizeWorld, scanWorld, isActive } from '../src/lib/worldinfo.js'
 import { buildMessages, applyMacros } from '../src/lib/prompt.js'
 import { estimateTokens } from '../src/lib/tokens.js'
+import { extractStatus } from '../src/lib/status.js'
 
 function chunk(type, data) {
   const len = Buffer.alloc(4)
@@ -101,5 +102,30 @@ const tight = buildMessages({
 })
 assert.ok(tight.messages.length < 42, '超出预算应该裁掉旧消息')
 assert.ok(tight.messages.at(-2).content.includes('第 39 条'), '保留最新的消息')
+
+// 状态块
+const withStatus = '她抬眼看你。\n```status\n{"time":"夜晚 23:41","place":"酒馆吧台","char":"微醺"}\n```'
+const parsed = extractStatus(withStatus)
+assert.equal(parsed.clean, '她抬眼看你。', '状态块要从正文里剥掉')
+assert.equal(parsed.status.time, '夜晚 23:41')
+assert.equal(parsed.status.char, '微醺')
+assert.equal(extractStatus('```status\n{"time":"夜晚"}\n```\n后面还有正文').status, null, '不在结尾的块不算状态')
+assert.equal(extractStatus('```status\n{坏掉的\n```').status, null, '坏 JSON 不能崩')
+
+// 状态和导演提示要进 system，但正文里不能带着状态块
+const injected = buildMessages({
+  card,
+  world,
+  messages: [
+    { role: 'assistant', swipes: [withStatus], swipe: 0 },
+    { role: 'user', swipes: ['嗯'], swipe: 0 },
+  ],
+  settings: { userName: '我', contextBudget: 2000, statusBar: true },
+  status: { time: '夜晚 23:41', place: '酒馆吧台' },
+  director: { text: '让她先开口问你为什么迟到', turns: 2 },
+})
+assert.ok(injected.messages[0].content.includes('【当前状态】'))
+assert.ok(injected.messages[0].content.includes('导演提示'))
+assert.ok(!injected.messages[1].content.includes('```status'), '历史消息里的状态块要剥掉')
 
 console.log('全部通过 ✓')

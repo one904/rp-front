@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { useStore } from './store'
 import { readCardFromPng } from './lib/card.js'
 import { normalizeWorld } from './lib/worldinfo.js'
-import { buildMessages, currentText } from './lib/prompt.js'
-import { streamChat } from './lib/api.js'
+import { buildMessages, currentText, visibleText } from './lib/prompt.js'
+import { streamChat, chatOnce } from './lib/api.js'
 import { shrinkImage } from './lib/image.js'
 import { PRESETS, EDITABLE, FONTS, toHex, fontIdOf, getPreset } from './theme.js'
+import { STATUS_FIELDS, extractStatus, hasStatus } from './lib/status.js'
 
 const VIEW_TITLES = { card: '角色卡', world: '世界书', theme: '外观', settings: '设置' }
 
@@ -13,8 +14,13 @@ export default function App() {
   const state = useStore()
   const [view, setView] = useState('chat')
   const [drawer, setDrawer] = useState(false)
+  const [statusOpen, setStatusOpen] = useState(false)
+  const [directorOpen, setDirectorOpen] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [busySuggest, setBusySuggest] = useState(false)
   const abortRef = useRef(null)
 
+  // 一轮生成：流式写进当前 streamId 那条消息
   async function run(messages) {
     const st = useStore.getState()
     if (!st.settings.model) return st.setError('先去设置里填个模型名')
@@ -24,10 +30,13 @@ export default function App() {
       world: st.world,
       messages,
       settings: st.settings,
+      status: st.status,
+      director: st.director,
     })
 
     const ctrl = new AbortController()
     abortRef.current = ctrl
+    let ok = false
     try {
       for await (const delta of streamChat({
         baseURL: st.settings.baseURL,
@@ -40,12 +49,27 @@ export default function App() {
       })) {
         useStore.getState().appendDelta(delta)
       }
+      ok = true
     } catch (err) {
       if (err?.name !== 'AbortError') useStore.getState().setError(err?.message || '请求失败了')
     } finally {
       useStore.getState().endStreaming()
       abortRef.current = null
+      if (ok) {
+        harvestStatus()
+        useStore.getState().tickDirector()
+      }
     }
+  }
+
+  // 回复写完后把结尾的状态块抽出来，塞进状态栏
+  function harvestStatus() {
+    const st = useStore.getState()
+    if (!st.settings.statusBar) return
+    const last = [...st.messages].reverse().find((m) => m.role === 'assistant')
+    if (!last) return
+    const { status } = extractStatus(currentText(last))
+    if (status) st.replaceStatus({ ...st.status, ...status })
   }
 
   async function send(text) {
@@ -82,10 +106,52 @@ export default function App() {
     useStore.getState().endStreaming()
   }
 
+  // 回溯：这条之前保留，这条本身的内容放回输入框
+  function rewind(id) {
+    const st = useStore.getState()
+    const index = st.messages.findIndex((m) => m.id === id)
+    if (index < 0) return
+    setDraft(visibleText(st.messages[index]))
+    st.clearSuggestions()
+    st.truncateFrom(index)
+  }
+
+  // 灵感回复：让模型给三条"你"可以接的话
+  async function suggest() {
+    const st = useStore.getState()
+    if (busySuggest || st.streaming) return
+    if (!st.card) return st.setError('先导入一张角色卡吧')
+    if (st.messages.length < 1) return st.setError('先聊两句，我才好帮你想')
+
+    setBusySuggest(true)
+    try {
+      const recent = st.messages
+        .slice(-6)
+        .map((m) => `${m.role === 'user' ? st.settings.userName : st.card.name}：${visibleText(m)}`)
+        .join('\n')
+      const prompt = `下面是一段角色扮演对话：\n\n${recent}\n\n请你扮演「${st.settings.userName}」，给出三条接下来可以说的回应。要求：每条 15 到 40 个字，口吻自然，具体，能推动剧情，不要写旁白解释。\n只输出 JSON 数组，例如 ["……","……","……"]，不要任何其他文字。`
+      const raw = await chatOnce({
+        baseURL: st.settings.baseURL,
+        apiKey: st.settings.apiKey,
+        model: st.settings.model,
+        messages: [{ role: 'user', content: prompt }],
+        maxTokens: 400,
+        temperature: 0.95,
+      })
+      useStore.getState().setSuggestions(parseSuggestions(raw))
+    } catch (err) {
+      useStore.getState().setError(err?.message || '想不出主意了')
+    } finally {
+      setBusySuggest(false)
+    }
+  }
+
   return (
     <>
       <div className="bg" />
       <div className="veil" />
+      {state.settings.bubbleCss ? <style>{state.settings.bubbleCss}</style> : null}
+
       <div className="app">
         <header className="topbar">
           {view === 'chat' ? (
@@ -93,6 +159,7 @@ export default function App() {
               <div className="who">
                 <span className="dot" />
                 <strong>{state.card?.name || '还没角色'}</strong>
+                {state.director?.turns > 0 ? <span className="tag">导演</span> : null}
               </div>
               <button className="icon-btn dots" onClick={() => setDrawer(true)} aria-label="其他功能">
                 <i />
@@ -111,6 +178,27 @@ export default function App() {
           )}
         </header>
 
+        {view === 'chat' && state.settings.statusBar && hasStatus(state.status) ? (
+          <button className="statusbar" onClick={() => setStatusOpen(true)}>
+            <span className="sb-main">
+              {[state.status.time, state.status.place, state.status.weather]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+            {state.status.char || state.status.user || state.status.quest ? (
+              <span className="sb-sub">
+                {[
+                  state.status.char && `${state.card?.name || '她'} ${state.status.char}`,
+                  state.status.user && `我 ${state.status.user}`,
+                  state.status.quest && `☐ ${state.status.quest}`,
+                ]
+                  .filter(Boolean)
+                  .join('   ')}
+              </span>
+            ) : null}
+          </button>
+        ) : null}
+
         {state.error && (
           <div className="error" onClick={() => useStore.getState().setError('')}>
             {state.error}
@@ -118,7 +206,18 @@ export default function App() {
         )}
 
         <main className="content">
-          {view === 'chat' && <ChatPanel onSend={send} onStop={stop} onRegenerate={regenerateAt} />}
+          {view === 'chat' && (
+            <ChatPanel
+              onSend={send}
+              onStop={stop}
+              onRegenerate={regenerateAt}
+              onRewind={rewind}
+              onSuggest={suggest}
+              busySuggest={busySuggest}
+              draft={draft}
+              setDraft={setDraft}
+            />
+          )}
           {view === 'card' && <CardPanel />}
           {view === 'world' && <WorldPanel />}
           {view === 'theme' && <ThemePanel />}
@@ -137,10 +236,42 @@ export default function App() {
             setDrawer(false)
             regenerate()
           }}
+          onDirector={() => {
+            setDrawer(false)
+            setDirectorOpen(true)
+          }}
+          onBranch={() => {
+            useStore.getState().branchSession()
+            setDrawer(false)
+          }}
+          onNew={() => {
+            useStore.getState().newSession()
+            setDrawer(false)
+          }}
         />
       )}
+
+      {statusOpen && <StatusSheet onClose={() => setStatusOpen(false)} />}
+      {directorOpen && <DirectorSheet onClose={() => setDirectorOpen(false)} />}
     </>
   )
+}
+
+function parseSuggestions(raw) {
+  const text = String(raw || '').replace(/```[a-z]*\n?/gi, '').trim()
+  try {
+    const arr = JSON.parse(text)
+    if (Array.isArray(arr)) {
+      return arr.map((x) => String(x).trim()).filter(Boolean).slice(0, 3)
+    }
+  } catch {
+    // 模型没听话，按行拆
+  }
+  return text
+    .split('\n')
+    .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.、)])\s*/, '').replace(/^["']|["'],?$/g, '').trim())
+    .filter((line) => line.length > 1)
+    .slice(0, 3)
 }
 
 /* ---------------- 侧边抽屉 ---------------- */
@@ -152,8 +283,8 @@ const DRAWER_ITEMS = [
   ['settings', '设置'],
 ]
 
-export function Drawer({ onClose, onGo, onRegenerate }) {
-  const { card, world, messages, streaming } = useStore()
+export function Drawer({ onClose, onGo, onRegenerate, onDirector, onBranch, onNew }) {
+  const { card, world, messages, streaming, sessions, activeId, director } = useStore()
 
   const hint = {
     card: card ? card.name : '还没导入',
@@ -182,6 +313,11 @@ export function Drawer({ onClose, onGo, onRegenerate }) {
         </div>
 
         <div className="drawer-list">
+          <button className="drawer-item" onClick={onDirector}>
+            <span className="di-label">导演模式</span>
+            <span className="di-hint">{director?.turns > 0 ? `还剩 ${director.turns} 轮` : '关着'}</span>
+            <span className="di-arrow">›</span>
+          </button>
           <button
             className="drawer-item"
             onClick={onRegenerate}
@@ -190,17 +326,49 @@ export function Drawer({ onClose, onGo, onRegenerate }) {
             <span className="di-label">重新生成</span>
             <span className="di-arrow">↻</span>
           </button>
-          <button
-            className="drawer-item"
-            onClick={() => {
-              useStore.getState().clearChat()
-              onClose()
-            }}
-          >
-            <span className="di-label">清空对话</span>
-            <span className="di-hint">{messages.length} 条</span>
+          <button className="drawer-item" onClick={onBranch} disabled={!messages.length}>
+            <span className="di-label">分支</span>
+            <span className="di-hint">复制成另一条线</span>
+          </button>
+          <button className="drawer-item" onClick={onNew}>
+            <span className="di-label">新对话</span>
           </button>
         </div>
+
+        {sessions.length > 0 && (
+          <div className="drawer-list">
+            <p className="drawer-kicker">存档</p>
+            {sessions
+              .slice()
+              .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+              .slice(0, 6)
+              .map((s) => (
+                <button
+                  className={s.id === activeId ? 'drawer-item on' : 'drawer-item'}
+                  key={s.id}
+                  onClick={() => {
+                    useStore.getState().switchSession(s.id)
+                    onClose()
+                  }}
+                >
+                  <span className="di-label">{s.title}</span>
+                  <span className="di-hint">{s.messages?.length || 0} 条</span>
+                  <span className="di-arrow">›</span>
+                </button>
+              ))}
+          </div>
+        )}
+
+        <button
+          className="drawer-item"
+          onClick={() => {
+            useStore.getState().clearChat()
+            onClose()
+          }}
+        >
+          <span className="di-label">清空对话</span>
+          <span className="di-hint">{messages.length} 条</span>
+        </button>
 
         <p className="drawer-foot">聊天是正事，其他都收在这里。</p>
       </aside>
@@ -208,11 +376,108 @@ export function Drawer({ onClose, onGo, onRegenerate }) {
   )
 }
 
+/* ---------------- 浮层 ---------------- */
+
+function Sheet({ title, onClose, children }) {
+  return (
+    <>
+      <div className="scrim" onClick={onClose} />
+      <div className="sheet" role="dialog" aria-label={title}>
+        <div className="sheet-head">
+          <strong>{title}</strong>
+          <button className="icon-btn" onClick={onClose} aria-label="关闭">
+            ✕
+          </button>
+        </div>
+        <div className="sheet-body">{children}</div>
+      </div>
+    </>
+  )
+}
+
+function StatusSheet({ onClose }) {
+  const { status } = useStore()
+  return (
+    <Sheet title="状态栏" onClose={onClose}>
+      <p className="note-line">每轮自动更新，哪一格不对就手改，改完直接落进下一轮的上下文。</p>
+      {STATUS_FIELDS.map((f) => (
+        <label className="field" key={f.key}>
+          <span>{f.label}</span>
+          <input
+            value={status[f.key] || ''}
+            onChange={(e) => useStore.getState().setStatus({ [f.key]: e.target.value })}
+            placeholder="—"
+          />
+        </label>
+      ))}
+      <div className="theme-tools">
+        <button className="ghost" onClick={() => useStore.getState().clearStatus()}>
+          清空
+        </button>
+        <button className="primary" onClick={onClose}>
+          好了
+        </button>
+      </div>
+    </Sheet>
+  )
+}
+
+function DirectorSheet({ onClose }) {
+  const { director } = useStore()
+  const [text, setText] = useState(director?.text || '')
+  const [turns, setTurns] = useState(Math.max(1, director?.turns || 1))
+
+  return (
+    <Sheet title="导演模式" onClose={onClose}>
+      <p className="note-line">她看不见这里写的字。下一轮会悄悄朝这个方向走，轮数用完自动关掉。</p>
+      <label className="field">
+        <span>想发生什么</span>
+        <textarea
+          rows={4}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="比如：让她先开口，问你为什么迟到"
+        />
+      </label>
+      <label className="field">
+        <span>持续 {turns} 轮</span>
+        <input
+          type="range"
+          min="1"
+          max="10"
+          value={turns}
+          onChange={(e) => setTurns(Number(e.target.value))}
+        />
+      </label>
+      <div className="theme-tools">
+        <button
+          className="ghost"
+          onClick={() => {
+            useStore.getState().setDirector('', 0)
+            onClose()
+          }}
+        >
+          关掉导演
+        </button>
+        <button
+          className="primary"
+          disabled={!text.trim()}
+          onClick={() => {
+            useStore.getState().setDirector(text, turns)
+            onClose()
+          }}
+        >
+          开始
+        </button>
+      </div>
+    </Sheet>
+  )
+}
+
 /* ---------------- 聊天 ---------------- */
 
-function ChatPanel({ onSend, onStop, onRegenerate }) {
-  const { messages, card, streaming } = useStore()
-  const [text, setText] = useState('')
+function ChatPanel({ onSend, onStop, onRegenerate, onRewind, onSuggest, busySuggest, draft, setDraft }) {
+  const { messages, card, streaming, suggestions } = useStore()
   const scroller = useRef(null)
 
   useEffect(() => {
@@ -221,9 +486,9 @@ function ChatPanel({ onSend, onStop, onRegenerate }) {
   }, [messages, streaming])
 
   function submit() {
-    const t = text.trim()
+    const t = draft.trim()
     if (!t || streaming) return
-    setText('')
+    setDraft('')
     onSend(t)
   }
 
@@ -231,7 +496,7 @@ function ChatPanel({ onSend, onStop, onRegenerate }) {
     return (
       <div className="empty">
         <p>还没有角色卡</p>
-        <p className="dim">去「角色卡」页丢一张酒馆的 PNG 进来</p>
+        <p className="dim">右上角三个点 → 角色卡，丢一张酒馆的 PNG 进来</p>
       </div>
     )
   }
@@ -254,16 +519,45 @@ function ChatPanel({ onSend, onStop, onRegenerate }) {
             isLast={i === messages.length - 1}
             streaming={streaming}
             onRegenerate={onRegenerate}
+            onRewind={onRewind}
           />
         ))}
       </div>
 
+      {suggestions.length > 0 && (
+        <div className="suggestions">
+          {suggestions.map((text, i) => (
+            <button
+              className="sugg"
+              key={i}
+              onClick={() => {
+                setDraft(text)
+                useStore.getState().clearSuggestions()
+              }}
+            >
+              {text}
+            </button>
+          ))}
+          <button className="sugg close" onClick={() => useStore.getState().clearSuggestions()}>
+            ✕
+          </button>
+        </div>
+      )}
+
       <div className="composer">
+        <button
+          className="tool-btn"
+          onClick={onSuggest}
+          disabled={streaming || busySuggest}
+          aria-label="灵感回复"
+        >
+          {busySuggest ? '…' : '✦'}
+        </button>
         <textarea
           rows={1}
-          value={text}
+          value={draft}
           placeholder={streaming ? '她正在写…' : `对 ${card.name} 说点什么`}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
@@ -283,17 +577,18 @@ function ChatPanel({ onSend, onStop, onRegenerate }) {
   )
 }
 
-function Bubble({ msg, isLast, streaming, onRegenerate }) {
+function Bubble({ msg, isLast, streaming, onRegenerate, onRewind }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
-  const content = currentText(msg)
+  const raw = currentText(msg)
+  const content = visibleText(msg)
   const isUser = msg.role === 'user'
   const total = msg.swipes?.length || 1
   const index = (msg.swipe ?? 0) + 1
-  const pending = streaming && isLast && !content
+  const pending = streaming && isLast && !raw
 
   function startEdit() {
-    setDraft(content)
+    setDraft(raw)
     setEditing(true)
   }
 
@@ -360,14 +655,15 @@ function Bubble({ msg, isLast, streaming, onRegenerate }) {
             <button className="mini" onClick={() => useStore.getState().removeMessage(msg.id)}>
               删
             </button>
+            <button className="mini" onClick={() => onRewind?.(msg.id)} disabled={streaming}>
+              回溯
+            </button>
           </div>
         )}
       </div>
     </div>
   )
 }
-
-/* ---------------- 角色卡 ---------------- */
 
 function CardPanel() {
   const { card, world } = useStore()
@@ -624,7 +920,7 @@ function ThemePanel() {
   }
 
   function exportTheme() {
-    const blob = new Blob([JSON.stringify({ name: theme.name, vars }, null, 2)], {
+    const blob = new Blob([JSON.stringify({ name: theme.name, vars, bubbleCss: settings.bubbleCss }, null, 2)], {
       type: 'application/json',
     })
     const url = URL.createObjectURL(blob)
@@ -642,6 +938,7 @@ function ThemePanel() {
       const json = JSON.parse(await file.text())
       if (!json.vars || typeof json.vars !== 'object') throw new Error('这不是主题文件')
       useStore.getState().setTheme({ id: 'custom', name: json.name || '导入的皮肤', vars: json.vars })
+      if (typeof json.bubbleCss === 'string') useStore.getState().setBubbleCss(json.bubbleCss)
     } catch (err) {
       useStore.getState().setError(err.message || '导入失败了')
     }
@@ -769,6 +1066,24 @@ function ThemePanel() {
           </button>
         </>
       )}
+
+      <h2>气泡样式</h2>
+      <p className="note-line">
+        直接写 CSS，选择器从 .bubble 开始，想改哪个元素就写哪个。留空就是默认样式，改坏了清空就回来。
+      </p>
+      <textarea
+        className="css-box"
+        rows={6}
+        spellCheck={false}
+        value={settings.bubbleCss}
+        onChange={(e) => useStore.getState().setBubbleCss(e.target.value)}
+        placeholder={'.bubble { backdrop-filter: blur(10px); }\n.bubble.mine { box-shadow: 0 10px 30px rgba(0,0,0,.18); }'}
+      />
+      <div className="theme-tools">
+        <button className="ghost" onClick={() => useStore.getState().setBubbleCss('')}>
+          气泡恢复默认
+        </button>
+      </div>
 
       <div className="theme-tools">
         <button className="ghost" onClick={exportTheme}>
