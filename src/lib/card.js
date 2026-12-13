@@ -31,26 +31,29 @@ export async function readCardFromPng(file) {
 }
 
 // v1 的字段在顶层，v2/v3 包了一层 data
+// 既能吃原始卡片，也能吃已经归一化过的对象（重复调用不会把字段洗掉）
 export function normalizeCard(raw) {
   const src = raw && typeof raw.data === 'object' ? raw.data : raw || {}
-  const firstMes = src.first_mes || src.first_message || ''
+  const greetings = src.alternate_greetings || src.alternateGreetings || []
   return {
     name: src.name || '未命名角色',
     description: src.description || '',
     personality: src.personality || '',
     scenario: src.scenario || '',
-    firstMes,
-    mesExample: src.mes_example || '（空）',
-    systemPrompt: src.system_prompt || '',
-    postHistory: src.post_history_instructions || '',
-    alternateGreetings: Array.isArray(src.alternate_greetings) ? src.alternate_greetings : [],
+    firstMes: src.first_mes || src.first_message || src.firstMes || '',
+    mesExample: src.mes_example || src.mesExample || '（空）',
+    systemPrompt: src.system_prompt || src.systemPrompt || '',
+    postHistory: src.post_history_instructions || src.postHistory || '',
+    alternateGreetings: Array.isArray(greetings) ? greetings : [],
     tags: Array.isArray(src.tags) ? src.tags : [],
     creator: src.creator || '',
-    version: src.character_version || '',
-    creatorNotes: src.creator_notes || '',
-    worldName: src.extensions?.world || '',
-    world: src.character_book ? normalizeWorld(src.character_book, src.name || '内嵌世界书') : null,
-    raw,
+    version: src.character_version || src.version || '',
+    creatorNotes: src.creator_notes || src.creatorNotes || '',
+    worldName: src.extensions?.world || src.worldName || '',
+    world: src.character_book
+      ? normalizeWorld(src.character_book, src.name || '内嵌世界书')
+      : src.world || null,
+    raw: raw?.raw || raw,
   }
 }
 

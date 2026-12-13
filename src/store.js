@@ -35,6 +35,7 @@ export const useStore = create((set, get) => ({
   world: saved.world || null,
   messages: saved.messages || [],
   streaming: false,
+  streamId: null,
   error: '',
 
   setSettings: (patch) => set((s) => ({ settings: { ...s.settings, ...patch } })),
@@ -81,25 +82,41 @@ export const useStore = create((set, get) => ({
     })),
 
   beginAssistant: () =>
+    set((s) => {
+      const id = uid()
+      return {
+        messages: [...s.messages, { id, role: 'assistant', swipes: [''], swipe: 0 }],
+        streaming: true,
+        streamId: id,
+        error: '',
+      }
+    }),
+
+  // 在已有消息上开一个新版本，用来做 swipe / 重新生成
+  beginSwipe: (id) =>
     set((s) => ({
-      messages: [...s.messages, { id: uid(), role: 'assistant', swipes: [''], swipe: 0 }],
+      messages: s.messages.map((m) =>
+        m.id === id ? { ...m, swipes: [...m.swipes, ''], swipe: m.swipes.length } : m,
+      ),
       streaming: true,
+      streamId: id,
       error: '',
     })),
 
   appendDelta: (delta) =>
     set((s) => {
-      if (!s.messages.length) return s
-      const messages = s.messages.slice()
-      const last = messages[messages.length - 1]
-      if (last.role !== 'assistant') return s
-      const swipes = last.swipes.slice()
-      swipes[last.swipe] = (swipes[last.swipe] || '') + delta
-      messages[messages.length - 1] = { ...last, swipes }
-      return { messages }
+      if (!s.streamId) return s
+      return {
+        messages: s.messages.map((m) => {
+          if (m.id !== s.streamId) return m
+          const swipes = m.swipes.slice()
+          swipes[m.swipe] = (swipes[m.swipe] || '') + delta
+          return { ...m, swipes }
+        }),
+      }
     }),
 
-  endStreaming: () => set({ streaming: false }),
+  endStreaming: () => set({ streaming: false, streamId: null }),
 
   setError: (error) => set({ error, streaming: false }),
 

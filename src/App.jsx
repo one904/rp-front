@@ -15,32 +15,26 @@ export default function App() {
   const [drawer, setDrawer] = useState(false)
   const abortRef = useRef(null)
 
-  async function send(text) {
+  async function run(messages) {
     const st = useStore.getState()
-    if (st.streaming) return
-    if (!st.card) return st.setError('先导入一张角色卡吧')
     if (!st.settings.model) return st.setError('先去设置里填个模型名')
 
-    if (text.trim()) st.addUser(text.trim())
-    st.beginAssistant()
-
-    const after = useStore.getState()
     const built = buildMessages({
-      card: after.card,
-      world: after.world,
-      messages: after.messages,
-      settings: after.settings,
+      card: st.card,
+      world: st.world,
+      messages,
+      settings: st.settings,
     })
 
     const ctrl = new AbortController()
     abortRef.current = ctrl
     try {
       for await (const delta of streamChat({
-        baseURL: after.settings.baseURL,
-        apiKey: after.settings.apiKey,
-        model: after.settings.model,
-        temperature: after.settings.temperature,
-        maxTokens: after.settings.maxTokens,
+        baseURL: st.settings.baseURL,
+        apiKey: st.settings.apiKey,
+        model: st.settings.model,
+        temperature: st.settings.temperature,
+        maxTokens: st.settings.maxTokens,
         messages: built.messages,
         signal: ctrl.signal,
       })) {
@@ -54,16 +48,38 @@ export default function App() {
     }
   }
 
+  async function send(text) {
+    const st = useStore.getState()
+    if (st.streaming) return
+    if (!st.card) return st.setError('先导入一张角色卡吧')
+    if (text.trim()) st.addUser(text.trim())
+    st.beginAssistant()
+    // 刚插进去的占位消息是空的，buildMessages 会自己滤掉
+    await run(useStore.getState().messages)
+  }
+
+  // 在这一条上重新要一个版本：拿它之前的对话重新生成，后面的记录不动
+  async function regenerateAt(id) {
+    const st = useStore.getState()
+    if (st.streaming || !st.card) return
+    const index = st.messages.findIndex((m) => m.id === id)
+    if (index < 0) return
+    const before = st.messages.slice(0, index)
+    st.beginSwipe(id)
+    await run(before)
+  }
+
+  async function regenerate() {
+    const st = useStore.getState()
+    if (st.streaming) return
+    const last = [...st.messages].reverse().find((m) => m.role === 'assistant')
+    if (last) return regenerateAt(last.id)
+    return send('')
+  }
+
   function stop() {
     abortRef.current?.abort()
     useStore.getState().endStreaming()
-  }
-
-  function regenerate() {
-    if (useStore.getState().streaming) return
-    const before = useStore.getState().messages.length
-    useStore.getState().dropTrailingAssistant()
-    if (before > 0) send('')
   }
 
   return (
@@ -102,7 +118,7 @@ export default function App() {
         )}
 
         <main className="content">
-          {view === 'chat' && <ChatPanel onSend={send} onStop={stop} />}
+          {view === 'chat' && <ChatPanel onSend={send} onStop={stop} onRegenerate={regenerateAt} />}
           {view === 'card' && <CardPanel />}
           {view === 'world' && <WorldPanel />}
           {view === 'theme' && <ThemePanel />}
@@ -194,7 +210,7 @@ export function Drawer({ onClose, onGo, onRegenerate }) {
 
 /* ---------------- 聊天 ---------------- */
 
-function ChatPanel({ onSend, onStop }) {
+function ChatPanel({ onSend, onStop, onRegenerate }) {
   const { messages, card, streaming } = useStore()
   const [text, setText] = useState('')
   const scroller = useRef(null)
@@ -232,7 +248,13 @@ function ChatPanel({ onSend, onStop }) {
           </div>
         )}
         {messages.map((m, i) => (
-          <Bubble key={m.id} msg={m} isLast={i === messages.length - 1} streaming={streaming} />
+          <Bubble
+            key={m.id}
+            msg={m}
+            isLast={i === messages.length - 1}
+            streaming={streaming}
+            onRegenerate={onRegenerate}
+          />
         ))}
       </div>
 
@@ -261,7 +283,7 @@ function ChatPanel({ onSend, onStop }) {
   )
 }
 
-function Bubble({ msg, isLast, streaming }) {
+function Bubble({ msg, isLast, streaming, onRegenerate }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const content = currentText(msg)
@@ -326,6 +348,11 @@ function Bubble({ msg, isLast, streaming }) {
                   ›
                 </button>
               </>
+            )}
+            {!isUser && (
+              <button className="mini" onClick={() => onRegenerate?.(msg.id)} disabled={streaming}>
+                ↻
+              </button>
             )}
             <button className="mini" onClick={startEdit}>
               改
